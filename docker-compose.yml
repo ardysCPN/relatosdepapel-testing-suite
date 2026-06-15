@@ -1,0 +1,120 @@
+services:
+  # ===================================================================
+  #  Base de Datos MySQL para los microservicios
+  # ===================================================================
+  mysql-db:
+    image: mysql:8.0
+    container_name: mysql-relatosdepapel
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: mysecretpassword
+      MYSQL_DATABASE: catalogue_db # Base de datos inicial
+    ports:
+      - "3306:3306"
+    volumes:
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin" ,"ping", "-h", "localhost"]
+      timeout: 20s
+      retries: 10
+
+  # ===================================================================
+  #  Servidor de Descubrimiento de Servicios
+  # ===================================================================
+  eureka-server:
+    image: relatosdepapel/eureka-server:latest # Asume que tienes una imagen para Eureka
+    container_name: eureka-server
+    build:
+      context: ../relatosdepapel-backend/relatosdepapel-backend-eureka # Ruta al Dockerfile de Eureka
+      dockerfile: Dockerfile
+    ports:
+      - "8761:8761"
+    healthcheck:
+      test: "curl -f http://localhost:8761"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ===================================================================
+  #  Microservicio de Catálogo
+  # ===================================================================
+  catalogue-service:
+    image: relatosdepapel/catalogue-service:latest
+    container_name: catalogue-service
+    build:
+      context: ../relatosdepapel-backend/relatosdepapel-backend-catalogue
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql-db:3306/catalogue_db?useSSL=false
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=mysecretpassword
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://eureka-server:8761/eureka
+      - APP_SEED_ENABLED=true # Habilita la carga de datos de prueba
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+  # ===================================================================
+  #  Microservicio de Órdenes
+  # ===================================================================
+  orders-service:
+    image: relatosdepapel/orders-service:latest
+    container_name: orders-service
+    build:
+      context: ../relatosdepapel-backend/relatosdepapel-backend-order
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql-db:3306/orders_db?useSSL=false
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=mysecretpassword
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://eureka-server:8761/eureka
+      - APP_SEED_ENABLED=true
+    depends_on:
+      mysql-db:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      catalogue-service:
+        condition: service_started # Depende de que el catálogo inicie para el seeder
+
+  # ===================================================================
+  #  API Gateway
+  # ===================================================================
+  api-gateway:
+    image: relatosdepapel/api-gateway:latest
+    container_name: api-gateway
+    build:
+      context: ../relatosdepapel-backend/relatosdepapel-backend-gateway
+      dockerfile: Dockerfile
+    ports:
+      - "8762:8762" # Puerto de entrada para las pruebas
+    environment:
+      - EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://eureka-server:8761/eureka
+      - SERVER_PORT=8762
+    depends_on:
+      - eureka-server
+      - catalogue-service
+      - orders-service
+
+  # ===================================================================
+  #  Contenedor de la Suite de Pruebas
+  # ===================================================================
+  testing-suite:
+    container_name: testing-suite
+    build:
+      context: . # Construye usando el Dockerfile en el directorio actual
+      dockerfile: Dockerfile
+    depends_on:
+      - api-gateway # Las pruebas solo inician cuando el gateway está listo
+    environment:
+      - API_GATEWAY_URL=http://api-gateway:8762 # Pasa la URL del gateway a las pruebas
+
+volumes:
+  mysql_data:
